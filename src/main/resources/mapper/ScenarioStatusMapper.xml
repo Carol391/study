@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.springSercurity.mapper.ScenarioStatusMapper">
+
+    <select id="selectScenarioStatus" resultType="com.example.springSercurity.dto.ScenarioStatusRow">
+        WITH RECURSIVE WT_PATH AS (
+            SELECT
+                WT.ID,
+                WT.PARENT_ID,
+                WT.NODE_NAME,
+                CAST(WT.NODE_NAME AS CHAR(2000)) AS FULL_PATH
+            FROM SE_WORKSPACE_TREE WT
+            WHERE WT.IS_DELETED = 'N'
+              AND (WT.PARENT_ID IS NULL OR WT.PARENT_ID = '')
+
+            UNION ALL
+
+            SELECT
+                C.ID,
+                C.PARENT_ID,
+                C.NODE_NAME,
+                CONCAT(P.FULL_PATH, '/', C.NODE_NAME) AS FULL_PATH
+            FROM SE_WORKSPACE_TREE C
+            JOIN WT_PATH P
+              ON P.ID = C.PARENT_ID
+            WHERE C.IS_DELETED = 'N'
+        ),
+        WORKSPACE_PLAN AS (
+            SELECT
+                ID,
+                PARENT_ID,
+                JSON_UNQUOTE(JSON_EXTRACT(FILE_CONTENTS, '$.planId')) AS PLAN_ID
+            FROM SE_WORKSPACE_TREE
+            WHERE IS_DELETED = 'N'
+              AND FILE_TYPE = 'TEST_PLAN_FILE'
+        ),
+        WORKSPACE_SCENARIO AS (
+            SELECT
+                ID,
+                PARENT_ID,
+                JSON_UNQUOTE(JSON_EXTRACT(FILE_CONTENTS, '$.scenarioId')) AS SCENARIO_ID
+            FROM SE_WORKSPACE_TREE
+            WHERE IS_DELETED = 'N'
+              AND FILE_TYPE = 'SCENARIO_FILE'
+        ),
+        SCENARIO_BASE AS (
+            SELECT
+                SC.SCENARIO_ID,
+                SC.SCENARIO_NAME,
+                SCF.SCENARIO_FILE_ID,
+                SCF.VERSION AS FILE_VERSION,
+                WS.ID AS NODE_ID,
+                WP.FULL_PATH AS PATH
+            FROM SE_SCENARIO SC
+            JOIN SE_SCENARIO_FILE SCF
+              ON SC.SCENARIO_ID = SCF.SCENARIO_ID
+            JOIN WORKSPACE_SCENARIO WS
+              ON WS.SCENARIO_ID = SC.SCENARIO_ID
+            LEFT JOIN WT_PATH WP
+              ON WP.ID = WS.PARENT_ID
+            WHERE SCF.ACTIVE_STATUS = 'Y'
+              AND SC.SCENARIO_ID = #{scenarioId}
+        ),
+        SERVICE_ROWS AS (
+            SELECT
+                SB.SCENARIO_ID,
+                SB.SCENARIO_FILE_ID,
+                SV.SERVICE_ID,
+                SV.SERVICE_NAME,
+                SV.GROUP_NAME,
+                SV.BIZ_NAME,
+                SV.VERSION,
+                JT.VERSION AS PINED_VERSION,
+                CASE
+                    WHEN COALESCE(TRIM(JT.VERSION), '') &lt;&gt; COALESCE(TRIM(SV.VERSION), '')
+                        THEN 'IMPACTING'
+                    ELSE 'INSYNC'
+                END AS SERVICE_STATUS,
+                MAX(
+                    CASE
+                        WHEN COALESCE(TRIM(JT.VERSION), '') &lt;&gt; COALESCE(TRIM(SV.VERSION), '')
+                            THEN 1
+                        ELSE 0
+                    END
+                ) OVER (PARTITION BY SB.SCENARIO_ID) AS SCENARIO_IMPACT_FLAG
+            FROM SCENARIO_BASE SB
+            JOIN SE_SCENARIO_FILE SCF
+              ON SCF.SCENARIO_FILE_ID = SB.SCENARIO_FILE_ID
+            LEFT JOIN JSON_TABLE(
+                COALESCE(SCF.SERVICES, '[]'),
+                '$.serviceList[*]'
+                COLUMNS (
+                    ID CHAR(255) PATH '$.id',
+                    VERSION CHAR(255) PATH '$.version'
+                )
+            ) JT ON TRUE
+            LEFT JOIN SW_SERVICE SV
+              ON SV.SERVICE_ID = JT.ID
+        ),
+        PLAN_ROWS AS (
+            SELECT
+                SB.SCENARIO_ID,
+                SB.SCENARIO_FILE_ID,
+                WTP.PLAN_ID,
+                SP.PLAN_NAME,
+                SP.ACTIVE_STATUS AS PLAN_STATUS,
+                PP.ID AS PLAN_NODE_ID,
+                PP.FULL_PATH AS PLAN_PATH
+            FROM SCENARIO_BASE SB
+            LEFT JOIN SE_PLAN_SCENARIO_LIST SPL
+              ON SPL.SCENARIO_FILE_ID = SB.SCENARIO_FILE_ID
+            LEFT JOIN WORKSPACE_PLAN WTP
+              ON WTP.PLAN_ID = SPL.PLAN_ID
+            LEFT JOIN WT_PATH PP
+              ON PP.ID = WTP.PARENT_ID
+            LEFT JOIN SE_PLAN SP
+              ON SP.PLAN_ID = WTP.PLAN_ID
+        )
+        SELECT
+            SB.SCENARIO_ID,
+            SB.SCENARIO_NAME,
+            SB.NODE_ID,
+            SB.PATH,
+            SB.FILE_VERSION,
+
+            CASE
+                WHEN COALESCE(SR.SCENARIO_IMPACT_FLAG, 0) = 1 THEN 'IMPACTING'
+                ELSE 'INSYNC'
+            END AS STATUS,
+
+            SR.SERVICE_ID,
+            SR.SERVICE_NAME,
+            SR.GROUP_NAME,
+            SR.BIZ_NAME,
+            SR.VERSION,
+            SR.PINED_VERSION,
+            SR.SERVICE_STATUS,
+
+            PR.PLAN_ID,
+            PR.PLAN_NAME,
+            PR.PLAN_STATUS,
+            PR.PLAN_NODE_ID,
+            PR.PLAN_PATH
+        FROM SCENARIO_BASE SB
+        LEFT JOIN SERVICE_ROWS SR
+          ON SR.SCENARIO_ID = SB.SCENARIO_ID
+        LEFT JOIN PLAN_ROWS PR
+          ON PR.SCENARIO_ID = SB.SCENARIO_ID
+        ORDER BY
+            SB.SCENARIO_ID,
+            SR.SERVICE_ID,
+            PR.PLAN_ID
+    </select>
+
+</mapper>
