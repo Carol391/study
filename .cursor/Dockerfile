@@ -13,4 +13,8 @@ RUN apt-get update \
     && echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ubuntu \
     && chmod 0440 /etc/sudoers.d/ubuntu
 
+# The base image sets JAVA_HOME (/opt/java/openjdk) but interactive/terminal
+# shells may not inherit its bin on PATH; make `java`/`javac` resolvable.
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+
 USER ubuntu
